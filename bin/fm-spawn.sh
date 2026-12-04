@@ -755,6 +755,19 @@
 # A ship task records the explicit mode/yolo it was passed; a secondmate spawn records
 # mode=secondmate, yolo=off, home=, and projects=; a scout records neither, and both the
 # success line and state/<id>.meta omit them.
+# After that success line, a fresh ship or scout spawn (never --secondmate or
+# --relaunch) runs the optional home-private config/post-spawn hook
+# (docs/configuration.md "Post-spawn hook") as `<hook> <task-id>` with FM_HOME
+# exported, stdin from /dev/null, its stdout sent to stderr, and a bound of
+# FM_POST_SPAWN_TIMEOUT seconds (default 60). An absent hook is a silent no-op;
+# a symlinked, non-executable, or non-regular hook is not run, and a failed or
+# stopped hook is reported with its exit status, each as a warning on stderr
+# naming the file, while the spawn still exits 0 and the worker keeps running.
+# A HUP, INT, or TERM to the spawn while the hook runs is deferred and reported
+# the same way; the hook may then run on until its bound. The hook runs while
+# this spawn still holds the task's spawn lock, so it must not spawn or
+# relaunch the same task, and a background process it leaves must not keep
+# its output open, or a caller capturing the spawn's output waits for it.
 # Every fresh spawn or relaunch records a new spawn_gen= incarnation token so durable
 # consumers can distinguish a replacement worker that reuses the same task id.
 # When the home session's frozen trace-context decision is enabled (see
@@ -8374,3 +8387,40 @@ SPAWN_ACCOUNT=
 # new endpoint now rather than at the next watcher poll; off costs one file test.
 [ ! -e "$CONFIG/herdr-project-groups" ] || [ "$BACKEND" != herdr ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-herdr-groups.sh" sync "$ID" || true
 echo "spawned $ID harness=$HARNESS kind=$KIND$SPAWN_DELIVERY window=$META_WINDOW worktree=$WT$SPAWN_ACCOUNT"
+
+# Optional post-spawn hook; the header owns its contract.
+spawn_run_post_spawn_hook() {
+  local hook="$CONFIG/post-spawn" bound=${FM_POST_SPAWN_TIMEOUT:-60} rc=0
+  [ -e "$hook" ] || [ -L "$hook" ] || return 0
+  if [ -L "$hook" ]; then
+    echo "warning: post-spawn hook $hook is a symlink and was not run; make it a regular executable file" >&2
+    return 0
+  fi
+  if [ ! -f "$hook" ] || [ ! -x "$hook" ]; then
+    echo "warning: post-spawn hook $hook is not an executable regular file and was not run" >&2
+    return 0
+  fi
+  case "$bound" in
+    '' | *[!0-9]* | 0*)
+      echo "warning: FM_POST_SPAWN_TIMEOUT='$bound' is not a positive whole number of seconds; post-spawn hook $hook runs with the 60-second default" >&2
+      bound=60
+      ;;
+  esac
+  SPAWN_POST_SPAWN_SIGNAL=
+  trap 'SPAWN_POST_SPAWN_SIGNAL=HUP' HUP
+  trap 'SPAWN_POST_SPAWN_SIGNAL=INT' INT
+  trap 'SPAWN_POST_SPAWN_SIGNAL=TERM' TERM
+  FM_HOME=$FM_HOME fm_run_timed "$bound" "$hook" "$ID" </dev/null >&2 || rc=$?
+  trap - HUP INT TERM
+  if [ -n "$SPAWN_POST_SPAWN_SIGNAL" ]; then
+    echo "warning: post-spawn hook $hook was interrupted by SIG$SPAWN_POST_SPAWN_SIGNAL (exit status $rc) and may run on until its ${bound}s bound; spawn of $ID is unaffected" >&2
+  elif fm_timed_out "$rc"; then
+    echo "warning: post-spawn hook $hook was stopped after ${bound}s (exit status $rc); spawn of $ID is unaffected" >&2
+  elif [ "$rc" -ne 0 ]; then
+    echo "warning: post-spawn hook $hook exited with status $rc; spawn of $ID is unaffected" >&2
+  fi
+  return 0
+}
+if [ "$KIND" != secondmate ] && [ "$RELAUNCH" -eq 0 ]; then
+  spawn_run_post_spawn_hook
+fi

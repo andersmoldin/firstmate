@@ -2069,6 +2069,16 @@ A refused spawn writes no task record, so the brief can be regenerated and the s
 The flag is read only for ship and scout spawns, secondmate charters never take it, and it is not inherited by secondmate homes.
 [`herdr-backend.md`](herdr-backend.md) owns the lab isolation contract itself; `bin/fm-spawn.sh`'s header owns the exact matching rule.
 
+## Post-spawn hook (config/post-spawn)
+
+The optional local, gitignored `config/post-spawn` is an executable that runs after every worker spawn, for example to arm per-worker watches, so that step cannot be forgotten.
+After a fresh ship or scout spawn has fully succeeded, `bin/fm-spawn.sh` runs it with the task id as its only argument and `FM_HOME` exported.
+It is not run for secondmate spawns or for relaunches of an existing task.
+When the file is absent nothing happens.
+The hook is bounded in time, and a hook that cannot run, fails, or is stopped prints a warning naming the file while the spawn still reports success and the worker keeps running.
+The file is per home and is not inherited by secondmate homes.
+`bin/fm-spawn.sh`'s header owns the exact invocation, the time bound, and which files are refused.
+
 ## Worker launch environment (config/launch-env-allowlist)
 
 The optional local, gitignored `config/launch-env-allowlist` limits the ambient environment passed to newly launched workers, scouts, and secondmates, including relaunches.
